@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   queue:
-    uses: stevehetzl/agent-pipeline/.github/workflows/agent-queue.yml@main # trying agent-pipeline#24 before v1 moves; back to @v1 after
+    uses: stevehetzl/agent-pipeline/.github/workflows/agent-queue.yml@v1
     with:
       project_number: 6
     secrets:
