@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useState, type ReactNode } from 'react';
+import { useActionState, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
     add_items_action,
     add_suggestions_action,
@@ -255,8 +255,9 @@ export function RevokeTokenButton({ token_id, name }: { token_id: string; name: 
 }
 
 /**
- * The list's brief card: `children` (the brief and fields, read-only) with an Edit button that
- * swaps them for a form like NewListForm, filled in with the list's name, brief and fields.
+ * The list page's header: `children` (the name, counts, brief and fields, read-only) with an Edit
+ * button that swaps them for a form like NewListForm, filled in with the list's name, brief and
+ * fields.
  */
 export function EditList({
     list_id,
@@ -277,17 +278,10 @@ export function EditList({
 }) {
     const [editing, set_editing] = useState(false);
     const [state, action, pending] = useActionState(update_list_action.bind(null, list_id), initial);
-    return (
-        <>
-            <div className="section-head">
-                <h2 id="brief-heading">{editing ? 'Edit the list' : 'What to find out'}</h2>
-                {!editing && !read_only && (
-                    <button type="button" className="btn-small" onClick={() => set_editing(true)}>
-                        Edit
-                    </button>
-                )}
-            </div>
-            {editing ? (
+    if (editing) {
+        return (
+            <section className="card list-edit" aria-labelledby="edit-heading">
+                <h2 id="edit-heading">Edit the list</h2>
                 <form action={action} className="form">
                     <p className="muted small">
                         Changes apply to items researched from now on. Items already done keep their
@@ -304,9 +298,110 @@ export function EditList({
                         </button>
                     </div>
                 </form>
-            ) : (
-                children
+            </section>
+        );
+    }
+    return (
+        <div className="list-head">
+            <div className="list-head-main">{children}</div>
+            {!read_only && (
+                <button type="button" className="btn-small" onClick={() => set_editing(true)}>
+                    Edit list
+                </button>
             )}
+        </div>
+    );
+}
+
+/** A list's brief, cut to two lines with More when it runs longer. */
+export function Brief({ text }: { text: string }) {
+    const ref = useRef<HTMLParagraphElement>(null);
+    const [open, set_open] = useState(false);
+    const [long, set_long] = useState(false);
+    useLayoutEffect(() => {
+        const p = ref.current;
+        if (p && !open) set_long(p.scrollHeight > p.clientHeight + 1);
+    }, [text, open]);
+    return (
+        <div className="brief">
+            <p ref={ref} className={open ? 'brief-text' : 'brief-text is-clamped'}>
+                {text}
+            </p>
+            {(long || open) && (
+                <button type="button" className="link-button" onClick={() => set_open(o => !o)}>
+                    {open ? 'Less' : 'More'}
+                </button>
+            )}
+        </div>
+    );
+}
+
+/**
+ * The list page's one place to add items: tabs for typing them in and, with managed research,
+ * finding them with an agent. `find` is null without managed research: then there are no tabs.
+ */
+export function AddItems({
+    type,
+    find,
+    start,
+    waiting
+}: {
+    type: ReactNode;
+    find: ReactNode | null;
+    /** The tab to open on: Find with AI while its suggestions wait for review or a search runs. */
+    start: 'type' | 'find';
+    /** How many suggestions wait for review, shown on the Find with AI tab. */
+    waiting: number;
+}) {
+    const [tab, set_tab] = useState(find ? start : 'type');
+    const base = useId();
+    if (!find) return <div className="add-panel-body">{type}</div>;
+    const tabs = [
+        { id: 'type', label: 'Type them in', badge: 0 },
+        { id: 'find', label: 'Find with AI', badge: waiting }
+    ] as const;
+    return (
+        <>
+            <div className="tabs" role="tablist" aria-label="Ways to add items">
+                {tabs.map(t => (
+                    <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        id={`${base}-${t.id}-tab`}
+                        aria-controls={`${base}-${t.id}`}
+                        aria-selected={tab === t.id}
+                        tabIndex={tab === t.id ? 0 : -1}
+                        className="tab"
+                        onClick={() => set_tab(t.id)}
+                        onKeyDown={e => {
+                            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                            const next = t.id === 'type' ? 'find' : 'type';
+                            set_tab(next);
+                            document.getElementById(`${base}-${next}-tab`)?.focus();
+                        }}
+                    >
+                        {t.label}
+                        {t.badge > 0 && (
+                            <span className="tab-badge" aria-label={`${t.badge} to review`}>
+                                {t.badge}
+                            </span>
+                        )}
+                    </button>
+                ))}
+            </div>
+            {tabs.map(t => (
+                <div
+                    key={t.id}
+                    role="tabpanel"
+                    id={`${base}-${t.id}`}
+                    aria-labelledby={`${base}-${t.id}-tab`}
+                    className="add-panel-body"
+                    hidden={tab !== t.id}
+                >
+                    {t.id === 'type' ? type : find}
+                </div>
+            ))}
         </>
     );
 }
@@ -545,27 +640,31 @@ export function InvokeDBPanel({
     );
 }
 
-export function AddItemsForm({ list_id }: { list_id: string }) {
+/** `note` says what happens to new items (they wait for Research, or for the runner). */
+export function AddItemsForm({ list_id, note }: { list_id: string; note: string }) {
     const [state, action, pending] = useActionState(add_items_action.bind(null, list_id), initial);
     return (
         <form action={action} className="form">
             <label className="field">
                 <span>
-                    Items, one per line{' '}
+                    The items you want researched, one per line{' '}
                     <span className="hint">(at most {MAX_ITEMS_AT_ONCE} at once)</span>
                 </span>
                 <textarea
                     name="items"
                     required
-                    rows={6}
+                    rows={3}
                     placeholder={'Acme Corp, acme.com\nGlobex, globex.com'}
                     defaultValue={state.values?.items}
                 />
             </label>
             <Feedback state={state} />
-            <button className="btn-primary" disabled={pending}>
-                {pending ? 'Adding…' : 'Add items'}
-            </button>
+            <div className="form-row">
+                <button className="btn-primary" disabled={pending}>
+                    {pending ? 'Adding…' : 'Add to the list'}
+                </button>
+                <p className="muted small">{note}</p>
+            </div>
         </form>
     );
 }
@@ -592,8 +691,9 @@ export function FindItemsForm({
         <form action={action} className="form">
             <FindInputs values={state.values ?? { request, count }} />
             <p className="muted small">
-                Nothing is researched until you pick from the suggestions. Items already on the list
-                are never suggested again.
+                Describe a kind of item: an agent searches the web and suggests ones that fit, each with
+                a reason and a source. Nothing is researched until you pick. Items already on the list
+                are never suggested again. To add one you already know, use Type them in.
             </p>
             <Feedback state={state} />
             <button className="btn-primary" disabled={pending || running}>
@@ -645,57 +745,57 @@ export function Suggestions({
     const [ticked, set_ticked] = useState(() => suggestions.map(() => true));
     const n = ticked.filter(Boolean).length;
     return (
-        <div className="form">
-            <form action={action} className="form">
-                <ul className="suggestions">
-                    {suggestions.map((s, i) => (
-                        <li key={`${i}-${s.name}`} className="suggestion">
-                            <label>
-                                <input
-                                    type="checkbox"
-                                    name="pick"
-                                    value={i}
-                                    checked={ticked[i]}
-                                    onChange={e =>
-                                        set_ticked(t => t.map((v, j) => (j === i ? e.target.checked : v)))
-                                    }
-                                />
-                                <span>
-                                    <strong>{s.name}</strong>
-                                    {s.reason && <span className="muted"> {s.reason}</span>}{' '}
-                                    <a
-                                        href={s.source_url}
-                                        className="small"
-                                        target="_blank"
-                                        rel="noopener noreferrer nofollow"
-                                    >
-                                        Source
-                                    </a>
-                                </span>
-                            </label>
-                        </li>
-                    ))}
-                </ul>
-                <p className="muted small">
-                    {n} ticked.
-                    {item_budget_usd !== null && n > 0 && (
-                        <>
-                            {' '}
-                            Researching them costs at most ${(n * item_budget_usd).toFixed(2)} (up to $
-                            {item_budget_usd.toFixed(2)} each).
-                        </>
-                    )}
-                </p>
-                <Feedback state={state} />
+        <form action={action} className="form">
+            <ul className="suggestions">
+                {suggestions.map((s, i) => (
+                    <li key={`${i}-${s.name}`} className="suggestion">
+                        <label>
+                            <input
+                                type="checkbox"
+                                name="pick"
+                                value={i}
+                                checked={ticked[i]}
+                                onChange={e =>
+                                    set_ticked(t => t.map((v, j) => (j === i ? e.target.checked : v)))
+                                }
+                            />
+                            <span>
+                                <strong>{s.name}</strong>
+                                {s.reason && <span className="muted"> {s.reason}</span>}{' '}
+                                <a
+                                    href={s.source_url}
+                                    className="small"
+                                    target="_blank"
+                                    rel="noopener noreferrer nofollow"
+                                >
+                                    Source
+                                </a>
+                            </span>
+                        </label>
+                    </li>
+                ))}
+            </ul>
+            <p className="muted small">
+                {n} ticked.
+                {item_budget_usd !== null && n > 0 && (
+                    <>
+                        {' '}
+                        Researching them costs at most ${(n * item_budget_usd).toFixed(2)} (up to $
+                        {item_budget_usd.toFixed(2)} each).
+                    </>
+                )}
+            </p>
+            <Feedback state={state} />
+            <Feedback state={off_state} />
+            <div className="form-buttons">
                 <button className="btn-primary" disabled={pending || dismissing || n === 0}>
-                    {pending ? 'Adding…' : 'Research these'}
+                    {pending ? 'Adding…' : n === suggestions.length ? 'Research all' : `Research ${n}`}
                 </button>
-            </form>
-            <form action={dismiss} className="form">
-                <Feedback state={off_state} />
-                <button disabled={pending || dismissing}>{dismissing ? 'Dismissing…' : 'Dismiss them all'}</button>
-            </form>
-        </div>
+                <button formAction={dismiss} disabled={pending || dismissing}>
+                    {dismissing ? 'Dismissing…' : 'Dismiss them all'}
+                </button>
+            </div>
+        </form>
     );
 }
 

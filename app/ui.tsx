@@ -40,7 +40,7 @@ export function StatusPill({ status }: { status: ItemStatus }) {
     );
 }
 
-/** A list's items by status: a bar and the counts. */
+/** A list's items by status: a bar and the counts of the statuses some item has. */
 export function StatusCounts({ counts, total }: { counts: Record<ItemStatus, number>; total: number }) {
     return (
         <>
@@ -58,7 +58,8 @@ export function StatusCounts({ counts, total }: { counts: Record<ItemStatus, num
                 </div>
             )}
             <ul className="counts">
-                {ITEM_STATUSES.map(s => (
+                {/* Only the statuses some item has: a row of zeros is noise */}
+                {ITEM_STATUSES.filter(s => counts[s] > 0).map(s => (
                     <li key={s}>
                         <span className={`dot dot-${s}`} aria-hidden="true" />
                         <strong>{counts[s]}</strong> {STATUS_LABEL[s].toLowerCase()}
