@@ -36,7 +36,7 @@ async function YourLists() {
                 </h2>
                 {/* With no lists, the empty state has the button instead */}
                 {!demo && lists.length > 0 && (
-                    <Link href="/lists/new" className="btn btn-small">
+                    <Link href="/lists/new" className="btn btn-primary btn-small">
                         New list
                     </Link>
                 )}
