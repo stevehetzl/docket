@@ -1464,6 +1464,14 @@ button.tab:focus-visible {
     font-size: 0.9375rem;
 }
 
+.empty .empty-action {
+    margin-top: 0.6rem;
+}
+
+.form-cancel {
+    margin: 0.75rem 0 0;
+}
+
 .empty-small {
     padding: 1rem;
     align-items: flex-start;

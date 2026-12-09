@@ -97,7 +97,7 @@ export async function create_list_action(_prev: FormState, form: FormData): Prom
             return {
                 errors: [
                     "The database didn't confirm the list: it may have been saved anyway. " +
-                        'Check the lists below before making it again.'
+                        'Check your lists before making it again.'
                 ],
                 values
             };
@@ -105,13 +105,15 @@ export async function create_list_action(_prev: FormState, form: FormData): Prom
         return { errors: [SAVE_FAILED], values };
     }
     if (!find) {
+        // The new list's page, to add its items (the form is on a page of its own)
+        if (list_id) redirect(`/lists/${encodeURIComponent(list_id)}`);
         refresh();
         return {
             errors: [],
             message:
                 runner.value === 'local'
-                    ? `Made the list "${checked.value.name}". Your runner researches its items.`
-                    : `Made the list "${checked.value.name}".`
+                    ? `Made the list "${checked.value.name}". Your runner researches its items. Find it on the lists page.`
+                    : `Made the list "${checked.value.name}". Find it on the lists page.`
         };
     }
     const started = list_id
