@@ -4,7 +4,9 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { Suspense } from 'react';
 import {
+    AddItems,
     AddItemsForm,
+    Brief,
     EditList,
     FindItemsForm,
     InvokeDBPanel,
@@ -65,50 +67,53 @@ async function ListView({ params }: { params: Promise<{ id: string }> }) {
     return (
         <>
             <AutoRefresh active={!demo && is_busy(items, discovery)} />
-            <div className="page-head">
-                <div>
-                    <h1>{list.name}</h1>
-                    {items.length > 0 && (
-                        <StatusCounts counts={count_by_status(items)} total={items.length} />
-                    )}
-                </div>
-            </div>
+            <EditList
+                list_id={list.id}
+                name={list.name}
+                brief={list.brief}
+                fields={field_lines(list.fields)}
+                read_only={demo}
+            >
+                <h1>{list.name}</h1>
+                {items.length > 0 && <StatusCounts counts={count_by_status(items)} total={items.length} />}
+                <Brief text={list.brief} />
+                {list.fields.length > 0 && (
+                    <details className="fields">
+                        <summary>
+                            What it finds out about each item: {list.fields.map(f => f.name).join(', ')}
+                        </summary>
+                        <ul className="chips">
+                            {list.fields.map(f => (
+                                <li key={f.name} className="chip" title={f.description || undefined}>
+                                    <strong>{f.name}</strong>
+                                    <span className="faint">{f.type}</span>
+                                    {f.description && <span className="muted">{f.description}</span>}
+                                </li>
+                            ))}
+                        </ul>
+                    </details>
+                )}
+            </EditList>
 
-            <section className="card" aria-labelledby="brief-heading">
-                <EditList
-                    list_id={list.id}
-                    name={list.name}
-                    brief={list.brief}
-                    fields={field_lines(list.fields)}
-                    read_only={demo}
-                >
-                    <p className="brief-text">{list.brief}</p>
-                    {list.fields.length > 0 && (
-                        <>
-                            <h3 className="section-label">Fields</h3>
-                            <ul className="chips">
-                                {list.fields.map(f => (
-                                    <li key={f.name} className="chip" title={f.description || undefined}>
-                                        <strong>{f.name}</strong>
-                                        <span className="faint">{f.type}</span>
-                                        {f.description && <span className="muted">{f.description}</span>}
-                                    </li>
-                                ))}
-                            </ul>
-                        </>
-                    )}
-                </EditList>
-            </section>
-
-            {/* Finding items runs on the app's key, so only for the logins in DOCKET_MANAGED_LOGINS */}
-            {!demo && can_manage && (
-                <section className="section card" aria-labelledby="find-heading">
-                    <h2 id="find-heading">Find items</h2>
-                    <p className="card-sub">
-                        Describe what to look for: an agent searches the web and suggests items, each
-                        with a reason and a source.
-                    </p>
-                    <FindItems list_id={list.id} discovery={discovery} />
+            {!demo && (
+                <section className="section card add-panel" aria-labelledby="add-heading">
+                    <h2 id="add-heading">Add items</h2>
+                    <AddItems
+                        type={
+                            <AddItemsForm
+                                list_id={list.id}
+                                note={
+                                    list.runner === 'local'
+                                        ? 'New items wait for your runner.'
+                                        : 'New items wait until you click Research.'
+                                }
+                            />
+                        }
+                        // Finding items runs on the app's key, so only for the logins in DOCKET_MANAGED_LOGINS
+                        find={can_manage ? <FindItems list_id={list.id} discovery={discovery} /> : null}
+                        start={to_review(discovery) > 0 || is_running(discovery) ? 'find' : 'type'}
+                        waiting={to_review(discovery)}
+                    />
                 </section>
             )}
 
@@ -135,38 +140,61 @@ async function ListView({ params }: { params: Promise<{ id: string }> }) {
                 ) : (
                     !demo && waiting > 0 && <ResearchButton list_id={list.id} waiting={waiting} />
                 )}
-                {!demo && <RunnerSwitch list_id={list.id} runner={list.runner} can_manage={can_manage} />}
                 {!demo && failed > 0 && <RetryFailedButton list_id={list.id} failed={failed} />}
                 {items.length === 0 ? (
                     <Empty title="No items yet">
-                        Add some below, one per line, or send them to the list&apos;s webhook URL.
+                        {demo
+                            ? 'This list has no items.'
+                            : 'Type some in above, find them with AI, or connect a source under Settings and connections.'}
                     </Empty>
                 ) : (
                     <ItemRows items={items} demo={demo} />
                 )}
             </section>
 
-            {!demo && <ItemSources list={list} origin={origin} />}
+            {!demo && <Settings list={list} origin={origin} can_manage={can_manage} />}
         </>
     );
 }
 
-/** The ways to add items: by hand, the list's webhook URL and a watched InvokeDB table. */
-function ItemSources({ list, origin }: { list: List; origin: string }) {
+/** How many suggestions of the list's last search wait for review. */
+function to_review(discovery: Discovery | null): number {
+    return discovery?.status === 'done' ? discovery.suggestions.length : 0;
+}
+
+/**
+ * What's set up once per list, closed by default: who researches it, its webhook URL and a watched
+ * InvokeDB table. The summary says how each is set, so it rarely needs opening.
+ */
+function Settings({ list, origin, can_manage }: { list: List; origin: string; can_manage: boolean }) {
+    const state = [
+        list.runner === 'local' ? 'Researched by your runner' : 'Researched by Docket',
+        list.webhook_token ? 'webhook URL on' : 'no webhook URL',
+        list.source ? `watching the InvokeDB table "${list.source.table}"` : 'no InvokeDB table'
+    ].join(' · ');
     return (
-        <>
-            <div className="section grid-2">
-                <section className="card" aria-labelledby="add-heading">
-                    <h2 id="add-heading">Add items</h2>
+        <details className="section card settings">
+            <summary>
+                <span className="settings-title">Settings and connections</span>
+                <span className="muted small">{state}</span>
+            </summary>
+            <div className="settings-body">
+                <section aria-labelledby="runner-heading">
+                    <h3 id="runner-heading">Who researches this list</h3>
                     <p className="card-sub">
-                        {list.runner === 'local'
-                            ? 'New items wait for your runner.'
-                            : 'New items wait until you start the research.'}
+                        {list.runner === 'local' ? (
+                            <>
+                                Your own runner, on your machine and your key.{' '}
+                                <Link href="/settings">Runner tokens</Link>
+                            </>
+                        ) : (
+                            "Docket, on the app's key."
+                        )}
                     </p>
-                    <AddItemsForm list_id={list.id} />
+                    <RunnerSwitch list_id={list.id} runner={list.runner} can_manage={can_manage} />
                 </section>
-                <section className="card" aria-labelledby="webhook-heading">
-                    <h2 id="webhook-heading">Add items from anywhere</h2>
+                <section aria-labelledby="webhook-heading">
+                    <h3 id="webhook-heading">Add items from anywhere</h3>
                     <p className="card-sub">A secret URL that adds items to this list.</p>
                     <WebhookPanel
                         list_id={list.id}
@@ -174,28 +202,27 @@ function ItemSources({ list, origin }: { list: List; origin: string }) {
                         curl={list.webhook_token ? curl_example(origin, list.id, list.webhook_token) : null}
                     />
                 </section>
+                <section aria-labelledby="invokedb-heading">
+                    <h3 id="invokedb-heading">Watch an InvokeDB table</h3>
+                    <p className="card-sub">
+                        {list.source
+                            ? `Watching "${list.source.table}": new rows become items here.`
+                            : 'Rows added to a table in your InvokeDB account become items here.'}
+                    </p>
+                    {/* Only whether a key and a secret are stored: they never reach the browser */}
+                    <InvokeDBPanel
+                        list_id={list.id}
+                        url={invokedb_webhook_url(origin, list.id)}
+                        table={list.source?.table ?? ''}
+                        input_columns={list.source?.input_columns.join(', ') ?? ''}
+                        answer_columns={mapping_lines(list.source?.answer_columns ?? {})}
+                        has_key={!!list.source?.key}
+                        has_secret={!!list.source?.secret}
+                        field_names={list.fields.map(f => f.name)}
+                    />
+                </section>
             </div>
-
-            <section className="section card" aria-labelledby="invokedb-heading">
-                <h2 id="invokedb-heading">Watch an InvokeDB table</h2>
-                <p className="card-sub">
-                    {list.source
-                        ? `Watching "${list.source.table}": new rows become items here.`
-                        : 'Rows added to a table in your InvokeDB account become items here.'}
-                </p>
-                {/* Only whether a key and a secret are stored: they never reach the browser */}
-                <InvokeDBPanel
-                    list_id={list.id}
-                    url={invokedb_webhook_url(origin, list.id)}
-                    table={list.source?.table ?? ''}
-                    input_columns={list.source?.input_columns.join(', ') ?? ''}
-                    answer_columns={mapping_lines(list.source?.answer_columns ?? {})}
-                    has_key={!!list.source?.key}
-                    has_secret={!!list.source?.secret}
-                    field_names={list.fields.map(f => f.name)}
-                />
-            </section>
-        </>
+        </details>
     );
 }
 
@@ -226,8 +253,9 @@ function FindItems({ list_id, discovery }: { list_id: string; discovery: Discove
             {discovery?.status === 'done' &&
                 (discovery.suggestions.length ? (
                     <>
-                        <h3 className="section-label">
-                            Suggestions for “{discovery.request}”
+                        <h3 className="find-head">
+                            {discovery.suggestions.length} suggestions for “{discovery.request}”: pick the ones
+                            to research
                         </h3>
                         <Suggestions
                             key={discovery.id}
@@ -243,6 +271,7 @@ function FindItems({ list_id, discovery }: { list_id: string; discovery: Discove
                         already.
                     </p>
                 ))}
+            {to_review(discovery) > 0 && <h3 className="find-head find-again">Search again</h3>}
             <FindItemsForm
                 list_id={list_id}
                 request={discovery?.request ?? ''}

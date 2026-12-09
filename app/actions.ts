@@ -175,7 +175,7 @@ export async function find_items_action(
     };
 }
 
-/** "Research these": adds the ticked suggestions as items and starts their research. */
+/** "Research all" (or "Research N"): adds the ticked suggestions as items and starts their research. */
 export async function add_suggestions_action(
     list_id: string,
     discovery_id: string,
@@ -202,7 +202,7 @@ export async function add_suggestions_action(
         refresh();
         return {
             errors: [
-                'Could not add all of them. Check the list, then press Research these again: ' +
+                'Could not add all of them. Check the list, then press Research again: ' +
                     'anything already added is left out.'
             ]
         };
