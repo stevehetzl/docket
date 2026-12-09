@@ -56,6 +56,7 @@ function ListInputs({ values }: { values?: Record<string, string> }) {
                     name="name"
                     required
                     maxLength={MAX_NAME}
+                    autoComplete="off"
                     placeholder="Seed-stage fintechs"
                     defaultValue={values?.name}
                 />
@@ -212,6 +213,7 @@ export function RunnerTokenForm() {
                     name="name"
                     required
                     maxLength={MAX_TOKEN_NAME}
+                    autoComplete="off"
                     placeholder="Mac mini"
                     defaultValue={state.values?.name}
                 />
