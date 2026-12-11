@@ -9,7 +9,9 @@ import './globals.css';
 
 export const metadata: Metadata = {
     title: 'Docket',
-    description: TAGLINE
+    description: TAGLINE,
+    // The name under the icon when saved to an iPhone's Home Screen (the icon is app/apple-icon.png)
+    appleWebApp: { title: 'Docket' }
 };
 
 export const viewport: Viewport = {
