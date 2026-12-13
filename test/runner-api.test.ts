@@ -342,3 +342,100 @@ test("a local list's new items are queued, and a managed list's are new", async 
     await create_list({ name: 'M', brief: 'b', fields: [] }, 'alice', db);
     assert.equal(db.tables.docket_lists.at(-1)!.runner, 'managed');
 });
+
+// Two runner claims on the same item. InvokeDB has no conditional update, so each claim saves a
+// row in docket_item_claims and goes on only if it's the only one; these run the interleavings by
+// holding one request at a point while the other runs.
+
+/** Alice with one queued item (A1), so two claims race for it. */
+function one_queued() {
+    const db = setup();
+    item(db, A2).status = 'done';
+    return db;
+}
+const claimed_ids = (res: { body: Record<string, unknown> }) =>
+    (res.body.items as { item_id: string }[]).map(i => i.item_id);
+const claim_rows = (db: ReturnType<typeof fake_db>) => db.tables.docket_item_claims ?? [];
+
+test('two runner claims on the same item at once hand it to at most one runner', async () => {
+    const db = one_queued();
+    const [a, b] = await Promise.all([claim(db, 1), claim(db, 1)]);
+    const won = [...claimed_ids(a), ...claimed_ids(b)];
+    assert.ok(won.length <= 1);
+    assert.deepEqual(claim_rows(db), []);
+    assert.equal(item(db, A1).status, won.length ? 'researching' : 'queued');
+});
+
+test("a claim saved while another runner's claim runs to the end hands the item to one", async () => {
+    // A saves its claim row; B runs to the end (it sees A's row and backs off); then A reads back
+    const db = one_queued();
+    const insert = db.insert;
+    let b: ReturnType<typeof claim> | undefined;
+    db.insert = async (table, rows) => {
+        await insert(table, rows);
+        if (table === 'docket_item_claims' && !b) {
+            b = claim(db, 1);
+            assert.deepEqual(claimed_ids(await b), []);
+        }
+    };
+    const a = await claim(db, 1);
+    assert.deepEqual(claimed_ids(a), [A1]);
+    assert.equal(item(db, A1).status, 'researching');
+    assert.ok(String(item(db, A1).session_id).startsWith('runner:'));
+    assert.equal(item(db, A1).claimed_at, new Date(NOW).toISOString());
+    assert.deepEqual(claim_rows(db), []);
+});
+
+test('a claim on an item another runner claimed after it was read queued takes nothing', async () => {
+    // A reads the item `queued`; B runs to the end (researching, its row dropped); then A saves its row
+    const db = one_queued();
+    const insert = db.insert;
+    let b: ReturnType<typeof claim> | undefined;
+    let b_claim: unknown;
+    db.insert = async (table, rows) => {
+        if (table === 'docket_item_claims' && !b) {
+            b = claim(db, 1);
+            assert.deepEqual(claimed_ids(await b), [A1]);
+            assert.deepEqual(claim_rows(db), []); // B's row is gone: A sees only its own
+            b_claim = item(db, A1).session_id;
+        }
+        await insert(table, rows);
+    };
+    const a = await claim(db, 1);
+    assert.deepEqual(claimed_ids(a), []);
+    assert.equal(item(db, A1).status, 'researching');
+    assert.equal(item(db, A1).session_id, b_claim); // A wrote nothing over B's claim
+    assert.deepEqual(claim_rows(db), []);
+});
+
+test('two claims saved before either reads back both back off, and the next poll claims the item', async () => {
+    const db = one_queued();
+    const insert = db.insert;
+    let saved = 0;
+    let both: () => void = () => {};
+    const both_saved = new Promise<void>(resolve => (both = resolve));
+    db.insert = async (table, rows) => {
+        await insert(table, rows);
+        if (table !== 'docket_item_claims' || saved >= 2) return;
+        if (++saved === 2) both();
+        await both_saved; // neither reads the claims back before both are saved
+    };
+    const [a, b] = await Promise.all([claim(db, 1), claim(db, 1)]);
+    assert.deepEqual([...claimed_ids(a), ...claimed_ids(b)], []);
+    assert.equal(item(db, A1).status, 'queued');
+    assert.deepEqual(claim_rows(db), []);
+    // The runner polls again and gets it
+    assert.deepEqual(claimed_ids(await claim(db, 1)), [A1]);
+});
+
+test("another request's fresh claim row holds the item; one older than ten minutes doesn't", async () => {
+    const db = one_queued();
+    db.tables.docket_item_claims = [
+        { _id: 'C0', item_id: A1, claim: 'other', created_at: new Date().toISOString() }
+    ];
+    assert.deepEqual(claimed_ids(await claim(db, 1)), []);
+    assert.equal(item(db, A1).status, 'queued');
+    assert.deepEqual(claim_rows(db).map(c => c._id), ['C0']); // only the other request's
+    claim_rows(db)[0].created_at = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    assert.deepEqual(claimed_ids(await claim(db, 1)), [A1]);
+});
