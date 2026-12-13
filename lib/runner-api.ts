@@ -2,6 +2,8 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { allowed_logins, is_allowed, owns } from './auth.ts';
 import {
+    claim_item_start,
+    drop_item_claims,
     find_runner_token,
     get_item_for_research,
     get_items_with_status,
@@ -15,7 +17,7 @@ import {
 } from './data.ts';
 import { is_row_id } from './ids.ts';
 import { db, type InvokeDB } from './invokedb.ts';
-import { save_outcome } from './research.ts';
+import { ITEM_CLAIM_EXPIRES_MS, save_outcome } from './research.ts';
 import { RESEARCH_SYSTEM_PROMPT } from './research-agent.ts';
 import { build_research_message } from './research-session.ts';
 import {
@@ -151,19 +153,37 @@ async function read_json(
 }
 
 /**
- * Claims a `queued` item: writes `researching` with a claim id of its own and `claimed_at`, then
- * reads it again. Of two claims racing, only the one whose claim id is still there goes on (the
- * same read-write-read as lib/research.ts: InvokeDB has no conditional update).
+ * Claims a `queued` item for this request. InvokeDB has no conditional update ("set researching
+ * only if still queued"), so the claim is a row of its own in docket_item_claims, as
+ * lib/research.ts claims a `new` item for a managed session: the request goes on only if, once its
+ * row is saved, its claim is the only one on the item. Of two claims (two runners of one user, or
+ * one runner's overlapping requests), the read after the one saved second sees the other, so at
+ * most one goes on; two that overlap can both back off, and the item is claimed on a later poll.
+ * The winner reads the item again before writing `researching` with its claim id and
+ * `claimed_at`, since a claim already dropped has written `researching` before dropping its row;
+ * then its own row is dropped. A row older than ITEM_CLAIM_EXPIRES_MS belongs to a request that
+ * died, so it no longer counts.
  */
 async function claim_item(item: Item, store: InvokeDB, now: number): Promise<boolean> {
     const claim = RUNNER_CLAIM_PREFIX + randomUUID();
-    await update_item(
-        item,
-        { status: 'researching', session_id: claim, claimed_at: new Date(now).toISOString(), error: '' },
-        store
-    );
-    const after = await get_item_for_research(item.id, store);
-    return after?.item.status === 'researching' && after.item.session_id === claim;
+    const claims = await claim_item_start(item, claim, store);
+    const mine = claims.find(c => c.claim === claim);
+    if (!mine) return false; // saved but not read back: it runs out on its own
+    try {
+        // The rows' created_at is the server's real clock (lib/data.ts), not the injectable `now`
+        const since = Date.now() - ITEM_CLAIM_EXPIRES_MS;
+        if (claims.some(c => c.id !== mine.id && !(Date.parse(c.created_at) < since))) return false;
+        const fresh = await get_item_for_research(item.id, store);
+        if (!fresh || fresh.item.status !== 'queued') return false;
+        await update_item(
+            fresh.item,
+            { status: 'researching', session_id: claim, claimed_at: new Date(now).toISOString(), error: '' },
+            store
+        );
+        return true;
+    } finally {
+        await drop_item_claims([mine.id], store).catch(e => log_failure(`drop the claim on item ${item.id}`, e));
+    }
 }
 
 /**

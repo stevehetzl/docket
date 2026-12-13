@@ -146,9 +146,10 @@ export const TABLES: Table[] = [
         columns: [s('discovery_id'), s('claim'), d('created_at')]
     },
     {
-        // A request starting an item's research (lib/research.ts start_research): one row per
-        // request, `claim` a random value. A request starts a session only if, once its row is
-        // saved, its claim is the only one for the item, so two at once never both start one.
+        // A request starting an item's research (lib/research.ts start_research, or a runner's
+        // claim in lib/runner-api.ts): one row per request, `claim` a random value. A request
+        // starts a session (or hands the item to its runner) only if, once its row is saved, its
+        // claim is the only one for the item, so two at once never both start it.
         // The row is dropped once the item is `researching` (or the request backs off)
         name: 'docket_item_claims',
         columns: [s('item_id'), s('claim'), d('created_at')]
