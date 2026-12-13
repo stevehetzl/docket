@@ -927,6 +927,45 @@ export async function drop_discovery_claims(ids: string[], client: InvokeDB = db
     if (ids.length) await client.delete(TABLE.discovery_claims, ids);
 }
 
+/** A request's claim on starting an item's research (see docket_item_claims). */
+export type ItemClaim = { id: string; claim: string; created_at: string };
+
+/**
+ * Saves a claim on starting an item's research, then returns all the item's claims, this one too.
+ * No user check (a research function, see the top of the file). If saving it fails, a copy that
+ * may have been saved anyway is dropped before the error is thrown, so it doesn't hold the item.
+ */
+export async function claim_item_start(
+    item: Pick<Item, 'id'>,
+    claim: string,
+    client: InvokeDB = db()
+): Promise<ItemClaim[]> {
+    const all = async () =>
+        (
+            await client.query_all(TABLE.item_claims, {
+                filters: [{ column: 'item_id', op: 'eq', value: item.id }]
+            })
+        )
+            .filter(row => row.item_id === item.id)
+            .map(row => ({ id: row._id, claim: str(row.claim), created_at: str(row.created_at) }));
+    try {
+        await client.insert(TABLE.item_claims, [
+            { item_id: item.id, claim, created_at: new Date().toISOString() }
+        ]);
+    } catch (e) {
+        await all()
+            .then(rows => drop_item_claims(rows.filter(r => r.claim === claim).map(r => r.id), client))
+            .catch(() => {}); // the first error is the one to report
+        throw e;
+    }
+    return all();
+}
+
+/** Drops claims on starting items' research, once they're `researching` or the request backed off. */
+export async function drop_item_claims(ids: string[], client: InvokeDB = db()): Promise<void> {
+    if (ids.length) await client.delete(TABLE.item_claims, ids);
+}
+
 /** A list's item texts, for telling which candidates are already on it: no user check. */
 export async function get_item_names(list: Pick<List, 'id'>, client: InvokeDB = db()): Promise<string[]> {
     const rows = await client.query_all(TABLE.items, {

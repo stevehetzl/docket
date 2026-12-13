@@ -144,6 +144,14 @@ export const TABLES: Table[] = [
         // saved, its claim is the only one for the discovery, so two at once never both add them.
         name: 'docket_discovery_claims',
         columns: [s('discovery_id'), s('claim'), d('created_at')]
+    },
+    {
+        // A request starting an item's research (lib/research.ts start_research): one row per
+        // request, `claim` a random value. A request starts a session only if, once its row is
+        // saved, its claim is the only one for the item, so two at once never both start one.
+        // The row is dropped once the item is `researching` (or the request backs off)
+        name: 'docket_item_claims',
+        columns: [s('item_id'), s('claim'), d('created_at')]
     }
 ];
 
@@ -156,5 +164,6 @@ export const TABLE = {
     webhook_requests: 'docket_webhook_requests',
     runner_tokens: 'docket_runner_tokens',
     discoveries: 'docket_discoveries',
-    discovery_claims: 'docket_discovery_claims'
+    discovery_claims: 'docket_discovery_claims',
+    item_claims: 'docket_item_claims'
 } as const;

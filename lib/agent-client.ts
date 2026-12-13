@@ -44,6 +44,8 @@ export type ResearchDeps = {
     env?: Record<string, string | undefined>;
     /** The clock (ms), for when a runner's claim ran out; defaults to Date.now. */
     now?: () => number;
+    /** Waits `ms` milliseconds (between tries at claiming an item); tests pass one that doesn't. */
+    sleep?: (ms: number) => Promise<void>;
     /** How answers are written back to a watched InvokeDB table (lib/write-back.ts). */
     write_back?: Omit<WriteBackDeps, 'db'>;
 };

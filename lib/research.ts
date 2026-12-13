@@ -2,6 +2,8 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { month_spend, resolve_deps as deps, why, type ResearchDeps } from './agent-client.ts';
 import {
+    claim_item_start,
+    drop_item_claims,
     get_item_for_research,
     get_new_items,
     get_user_login,
@@ -41,23 +43,71 @@ export type { ResearchClient, ResearchDeps } from './agent-client.ts';
  */
 export const CLAIM_PREFIX = 'claim:';
 
+/** How long a claim on starting an item holds it (a request that died before dropping it). */
+export const ITEM_CLAIM_EXPIRES_MS = 10 * 60 * 1000;
+/** Tries at claiming an item when another request's claim got in the way. */
+const CLAIM_TRIES = 3;
+/** The random wait between those tries, in ms: from MIN to MIN + SPREAD. */
+const CLAIM_WAIT_MIN_MS = 100;
+const CLAIM_WAIT_SPREAD_MS = 300;
+
+type Claimed = { item: Item } | 'gone' | 'busy';
+
 /**
- * Claims a `new` item for one request: reads it, writes `researching` with a claim token of its
- * own, and reads it again. Two requests that both get here write in turn, and only the one whose
- * token is still there goes on. InvokeDB has no conditional update, so this narrows the window for
- * a double start to two requests reading and writing within the same moment; it can't close it.
+ * One try at claiming a `new` item. InvokeDB has no conditional update ("set researching only if
+ * still new"), so the claim is a row of its own in docket_item_claims, the pattern
+ * lib/discovery.ts and lib/list-webhook.ts use: a request goes on only if, once its row is saved,
+ * its claim is the only one on the item. Of two claims, the read after the one saved second sees
+ * the other, so at most one request goes on (two that overlap can both back off: `busy`). The
+ * winner reads the item again before writing `researching`, since a request whose claim is already
+ * dropped has written `researching` before dropping it; then its own claim is dropped. A claim
+ * older than ITEM_CLAIM_EXPIRES_MS belongs to a request that died, so it no longer counts.
  */
-async function claim(item_id: string, db: InvokeDB): Promise<Item | null> {
+async function try_claim(item_id: string, db: InvokeDB): Promise<Claimed> {
     const before = await get_item_for_research(item_id, db);
-    if (!before || before.item.status !== 'new') return null;
-    if (before.list?.demo) return null; // a demo list's items are never researched
-    const token = CLAIM_PREFIX + randomUUID();
-    await update_item(before.item, { status: 'researching', session_id: token, error: '' }, db);
-    const after = await get_item_for_research(item_id, db);
-    return after?.item.status === 'researching' && after.item.session_id === token
-        ? before.item
-        : null;
+    if (!before || before.item.status !== 'new') return 'gone';
+    if (before.list?.demo) return 'gone'; // a demo list's items are never researched
+    const token = randomUUID();
+    const claims = await claim_item_start(before.item, token, db);
+    const mine = claims.find(c => c.claim === token);
+    if (!mine) return 'busy'; // saved but not read back: it runs out on its own
+    const release = () =>
+        drop_item_claims([mine.id], db).catch(e =>
+            console.error(`research: dropping the claim on item ${item_id}:`, why(e))
+        );
+    try {
+        const since = Date.now() - ITEM_CLAIM_EXPIRES_MS;
+        if (claims.some(c => c.id !== mine.id && !(Date.parse(c.created_at) < since))) return 'busy';
+        const now = await get_item_for_research(item_id, db);
+        if (!now || now.item.status !== 'new' || now.list?.demo) return 'gone';
+        const session_id = CLAIM_PREFIX + token;
+        await update_item(now.item, { status: 'researching', session_id, error: '' }, db);
+        return { item: now.item };
+    } finally {
+        await release();
+    }
 }
+
+/**
+ * Claims a `new` item for one request (try_claim), trying again after a short random wait when
+ * another request's claim got in the way and the item is still `new`, so two requests that backed
+ * off together don't both leave it. Null when another request has it or it isn't `new`.
+ */
+async function claim(
+    item_id: string,
+    db: InvokeDB,
+    sleep: (ms: number) => Promise<void>
+): Promise<Item | null> {
+    for (let attempt = 1; ; attempt++) {
+        const result = await try_claim(item_id, db);
+        if (result === 'gone') return null;
+        if (result !== 'busy') return result.item;
+        if (attempt >= CLAIM_TRIES) return null;
+        await sleep(CLAIM_WAIT_MIN_MS + Math.random() * CLAIM_WAIT_SPREAD_MS);
+    }
+}
+
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
  * Starts researching one item of `list`: a session on DOCKET_AGENT_ID / DOCKET_ENVIRONMENT_ID with a
@@ -80,7 +130,7 @@ export async function start_research(
     }
     const budget = session_budget(env.DOCKET_ITEM_BUDGET_USD);
 
-    const claimed = await claim(item.id, db);
+    const claimed = await claim(item.id, db, given.sleep ?? wait);
     if (!claimed) return false; // another request has it
     let session_id: string;
     try {
@@ -160,7 +210,9 @@ export async function start_next_batch(
         );
     }
     const now = batch.slice(0, allowed);
-    const results = await Promise.allSettled(now.map(item => start_research(item, list, d)));
+    const results = await Promise.allSettled(
+        now.map(item => start_research(item, list, { ...d, sleep: given.sleep }))
+    );
     let started = 0;
     for (const r of results) {
         if (r.status === 'fulfilled' && r.value) started++;

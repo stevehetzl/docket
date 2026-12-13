@@ -60,7 +60,8 @@ Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
 The app keeps its lists, items, findings and users in InvokeDB (tables `docket_lists`,
 `docket_items`, `docket_findings`, `docket_users`, `docket_webhook_requests`,
-`docket_runner_tokens`, `docket_discoveries`, `docket_discovery_claims`, defined in
+`docket_runner_tokens`, `docket_discoveries`, `docket_discovery_claims`, `docket_item_claims`,
+defined in
 [lib/schema.ts](lib/schema.ts)). Make them once, and again after
 the schema gains a column, with a read-write `INVOKEDB_API_KEY` in `.env.local`:
 
