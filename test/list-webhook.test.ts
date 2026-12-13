@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 // `server-only` resolves to its empty module here (the test script runs with react-server)
-import { handle_list_webhook } from '../lib/list-webhook.ts';
+import { handle_list_webhook, type BatchStart } from '../lib/list-webhook.ts';
+import type { List } from '../lib/data.ts';
 import { InvokeDBError, type InvokeDB, type QueryOptions, type Row } from '../lib/invokedb.ts';
 import { new_webhook_token } from '../lib/webhook.ts';
 
@@ -48,7 +49,14 @@ function setup(items: Row[] = []) {
 }
 
 let claims = 0;
-const deps = (db: InvokeDB) => ({ db, now: () => NOW, new_claim: () => `claim${++claims}` });
+/** A research start that starts nothing and calls nothing, unless a test gives its own. */
+const no_start = async (): Promise<BatchStart> => ({ started: 0, waiting: 0, capped: false });
+const deps = (db: InvokeDB, start: (list: List) => Promise<BatchStart> = no_start) => ({
+    db,
+    now: () => NOW,
+    new_claim: () => `claim${++claims}`,
+    start
+});
 
 function post(
     body: unknown,
@@ -345,6 +353,109 @@ test('a save the database may have made keeps its answer under the key', async (
     assert.equal(again.status, 500);
     assert.equal(again.headers?.['idempotent-replayed'], 'true');
     assert.equal(items_of(db).length, 0);
+});
+
+test('a POST starts research on the new items and says how many started and wait', async () => {
+    const db = setup();
+    const lists: List[] = [];
+    const start = async (list: List): Promise<BatchStart> => {
+        lists.push(list);
+        // The items are saved before research starts on them
+        assert.equal(items_of(db).length, 12);
+        return { started: 10, waiting: 2, capped: false };
+    };
+    const items = Array.from({ length: 12 }, (_, i) => `Item ${i}`);
+    const res = await handle_list_webhook(post({ items }), 'L1', deps(db, start));
+    assert.equal(res.status, 201);
+    assert.deepEqual(
+        lists.map(l => l.id),
+        ['L1']
+    );
+    assert.equal(res.body.added, 12);
+    assert.equal(res.body.started, 10);
+    assert.equal(res.body.waiting, 2);
+    assert.equal(res.body.research_failed, undefined);
+    assert.match(String(res.body.message), /Added 12 items.*Started researching 10 items\. 2 more are waiting/);
+});
+
+test('the monthly cap holding research back is said in the answer', async () => {
+    const db = setup();
+    const start = async (): Promise<BatchStart> => ({ started: 1, waiting: 2, capped: true });
+    const res = await handle_list_webhook(post({ items: ['a', 'b', 'c'] }), 'L1', deps(db, start));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.started, 1);
+    assert.equal(res.body.waiting, 2);
+    assert.match(String(res.body.message), /budget is used up/);
+});
+
+test('a research start that fails is still 201 with the items saved, and the key keeps that answer', async () => {
+    const db = setup();
+    let calls = 0;
+    const start = async (): Promise<BatchStart> => {
+        calls++;
+        throw new Error('anthropic down');
+    };
+    const headers = { 'idempotency-key': 'start-fails' };
+    const res = await handle_list_webhook(post({ items: ['a', 'b'] }, { headers }), 'L1', deps(db, start));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.added, 2);
+    assert.equal(res.body.started, 0);
+    assert.equal(res.body.waiting, 2);
+    assert.equal(res.body.research_failed, true);
+    assert.match(String(res.body.message), /could not be started/);
+    assert.doesNotMatch(JSON.stringify(res.body), /anthropic down/);
+    assert.deepEqual(
+        items_of(db).map(i => i.status),
+        ['new', 'new']
+    );
+    // A retry with the key gets the same answer, and adds and starts nothing
+    const again = await handle_list_webhook(post({ items: ['a', 'b'] }, { headers }), 'L1', deps(db, start));
+    assert.equal(again.status, 201);
+    assert.equal(again.headers?.['idempotent-replayed'], 'true');
+    assert.deepEqual(again.body, res.body);
+    assert.equal(items_of(db).length, 2);
+    assert.equal(calls, 1);
+});
+
+test("a list whose owner can't use the app's key says its items wait", async () => {
+    const db = setup();
+    const start = async (): Promise<BatchStart> => ({ started: 0, waiting: 1, capped: false, not_allowed: true });
+    const res = await handle_list_webhook(post({ input: 'a' }), 'L1', deps(db, start));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.started, 0);
+    assert.equal(res.body.waiting, 1);
+    assert.match(String(res.body.message), /can't be researched with the app's key/);
+});
+
+test("a local runner's list starts nothing here: its items wait for the runner", async () => {
+    const db = setup();
+    db.tables.docket_lists[0].runner = 'local';
+    let calls = 0;
+    const start = async (): Promise<BatchStart> => {
+        calls++;
+        return { started: 0, waiting: 0, capped: false };
+    };
+    const res = await handle_list_webhook(post({ items: ['a', 'b'] }), 'L1', deps(db, start));
+    assert.equal(res.status, 201);
+    assert.equal(calls, 0);
+    assert.equal(res.body.started, 0);
+    assert.equal(res.body.waiting, 2);
+    assert.match(String(res.body.message), /wait for your runner/);
+});
+
+test('a save that fails starts no research', async () => {
+    const db = setup();
+    db.insert = async () => {
+        throw new InvokeDBError('create docket_items: HTTP 502', { status: 502, saved: 0 });
+    };
+    let calls = 0;
+    const start = async (): Promise<BatchStart> => {
+        calls++;
+        return { started: 1, waiting: 0, capped: false };
+    };
+    const res = await handle_list_webhook(post({ input: 'a' }), 'L1', deps(db, start));
+    assert.equal(res.status, 503);
+    assert.equal(calls, 0);
 });
 
 test('a bad Idempotency-Key is 400', async () => {

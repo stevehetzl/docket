@@ -112,7 +112,11 @@ of 1–2000 characters, a body of at most 64 KB) with the token in the `token` q
 an `Authorization: Bearer` header. A wrong or missing token is 401, a body too big 413, more than
 100 items in the last hour 429 (with `Retry-After`). An `Idempotency-Key` header makes retries
 safe: the same key on the same list within 24 hours gets the first response back and adds
-nothing. Lists made before the URL existed get one with "Make a webhook URL" on their page.
+nothing. The items' research starts at once, like after "Add items" (the next batch, within the
+monthly cap): the 201 answer says how many items were `added`, how many `started` researching and
+how many are `waiting`. A research start that fails still answers 201 with the items saved, and
+says so (`research_failed`); the items wait for the Research button. Lists made before the URL
+existed get one with "Make a webhook URL" on their page.
 
 ## Watch an InvokeDB table
 
