@@ -377,36 +377,171 @@ test("a runner's stale claim goes back to new even when nothing can start", asyn
     assert.equal(row.session_id, '');
 });
 
-test('two requests starting the same item at once make one session', async () => {
+// Two requests starting the same item. InvokeDB has no conditional update, so each request saves a
+// claim row (docket_item_claims) and goes on only if it's the only one; these run the
+// interleavings by holding one request at a point while the other runs.
+
+const ITEM = { id: 'I1', input: 'Acme' };
+const BRIEF = { brief: 'b', fields: [] };
+const no_wait = async () => {};
+const claims = (db: ReturnType<typeof fake_db>) => db.tables.docket_item_claims ?? [];
+
+test('two requests starting the same item at once make at most one session', async () => {
     const db = one_item('new', { session_id: '' });
     const client = fake_client();
-    const list = { brief: 'b', fields: [] };
     const results = await Promise.all([
-        start_research({ id: 'I1', input: 'Acme' }, list, { client, db, env }),
-        start_research({ id: 'I1', input: 'Acme' }, list, { client, db, env })
+        start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait }),
+        // The other request waits a different time before trying again, as the random wait does
+        start_research(ITEM, BRIEF, { client, db, env, sleep: () => new Promise(r => setTimeout(r, 5)) })
     ]);
     assert.deepEqual(results.sort(), [false, true]);
     assert.equal(client.created.length, 1);
+    assert.equal(db.tables.docket_items[0].status, 'researching');
     assert.equal(db.tables.docket_items[0].session_id, 'sesn_1');
+    assert.deepEqual(claims(db), []);
 });
 
-test('an item another request claimed after this one read it is left to that request', async () => {
+test('a request whose claim is saved while another holds the item backs off', async () => {
+    // A saves its claim; B runs to the end (it sees A's claim, every try); then A reads back
     const db = one_item('new', { session_id: '' });
-    const update = db.update;
-    db.update = async (table, rows) => {
-        await update(table, rows);
-        // Another request's claim lands just after ours
-        Object.assign(db.tables.docket_items[0], { status: 'researching', session_id: 'claim:other' });
+    const client = fake_client();
+    const insert = db.insert;
+    let b: Promise<boolean> | undefined;
+    db.insert = async (table, rows) => {
+        await insert(table, rows);
+        if (table === 'docket_item_claims' && !b) {
+            b = start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait });
+            assert.equal(await b, false);
+        }
+    };
+    const a = await start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait });
+    assert.equal(a, true);
+    assert.equal(client.created.length, 1);
+    assert.equal(db.tables.docket_items[0].session_id, 'sesn_1');
+    assert.deepEqual(claims(db), []);
+});
+
+test('a request that read the item new before another claimed and dropped its claim starts nothing', async () => {
+    // A reads the item `new`; B runs to the end (researching, its claim dropped); then A claims
+    const db = one_item('new', { session_id: '' });
+    const client = fake_client();
+    const insert = db.insert;
+    let b: Promise<boolean> | undefined;
+    db.insert = async (table, rows) => {
+        if (table === 'docket_item_claims' && !b) {
+            b = start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait });
+            assert.equal(await b, true);
+            assert.deepEqual(claims(db), []); // B's claim is gone: A sees only its own
+        }
+        await insert(table, rows);
+    };
+    const a = await start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait });
+    assert.equal(a, false);
+    assert.equal(client.created.length, 1);
+    assert.equal(db.tables.docket_items[0].session_id, 'sesn_1');
+    assert.deepEqual(claims(db), []);
+});
+
+test('two claims saved before either reads back: both back off, then one tries again and wins', async () => {
+    const db = one_item('new', { session_id: '' });
+    const client = fake_client();
+    const insert = db.insert;
+    let saved = 0;
+    let both: () => void = () => {};
+    const both_saved = new Promise<void>(resolve => (both = resolve));
+    db.insert = async (table, rows) => {
+        await insert(table, rows);
+        if (table !== 'docket_item_claims' || saved >= 2) return;
+        if (++saved === 2) both();
+        await both_saved; // neither reads the claims back before both are saved
+    };
+    const tries: string[] = [];
+    const results = await Promise.all([
+        start_research(ITEM, BRIEF, {
+            client,
+            db,
+            env,
+            sleep: async () => void tries.push('A')
+        }),
+        start_research(ITEM, BRIEF, {
+            client,
+            db,
+            env,
+            sleep: () => new Promise(r => setTimeout(() => r(void tries.push('B')), 5))
+        })
+    ]);
+    assert.deepEqual(tries.sort(), ['A', 'B']); // both backed off once
+    assert.deepEqual(results, [true, false]);
+    assert.equal(client.created.length, 1);
+    assert.deepEqual(claims(db), []);
+});
+
+test('a request that keeps meeting a fresh claim gives up, leaving the item new', async () => {
+    const db = one_item('new', { session_id: '' });
+    db.tables.docket_item_claims = [
+        { _id: 'C0', item_id: 'I1', claim: 'other', created_at: new Date().toISOString() }
+    ];
+    const client = fake_client();
+    let waits = 0;
+    const ok = await start_research(ITEM, BRIEF, { client, db, env, sleep: async () => void waits++ });
+    assert.equal(ok, false);
+    assert.equal(waits, 2); // three tries
+    assert.equal(client.created.length, 0);
+    assert.equal(db.tables.docket_items[0].status, 'new');
+    assert.deepEqual(claims(db).map(c => c._id), ['C0']); // only the other request's
+});
+
+test('a claim older than ten minutes no longer holds the item', async () => {
+    const db = one_item('new', { session_id: '' });
+    const old = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    db.tables.docket_item_claims = [{ _id: 'C0', item_id: 'I1', claim: 'dead', created_at: old }];
+    const client = fake_client();
+    assert.equal(await start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait }), true);
+    assert.equal(client.created.length, 1);
+});
+
+test('a claim that fails to save is dropped and starts nothing', async () => {
+    const db = one_item('new', { session_id: '' });
+    const insert = db.insert;
+    db.insert = async (table, rows) => {
+        await insert(table, rows); // saved all the same, then the answer is lost
+        if (table === 'docket_item_claims') throw new InvokeDBError('create: HTTP 502', { status: 502 });
     };
     const client = fake_client();
-    const ok = await start_research({ id: 'I1', input: 'Acme' }, { brief: 'b', fields: [] }, {
-        client,
-        db,
-        env
-    });
-    assert.equal(ok, false);
+    await assert.rejects(start_research(ITEM, BRIEF, { client, db, env, sleep: no_wait }), InvokeDBError);
     assert.equal(client.created.length, 0);
-    assert.equal(db.tables.docket_items[0].session_id, 'claim:other');
+    assert.equal(db.tables.docket_items[0].status, 'new');
+    assert.deepEqual(claims(db), []);
+});
+
+test('two Research requests for the same list at once start each item once', async () => {
+    const db = fake_db({
+        docket_lists: [{ ...LIST }],
+        docket_items: ['A', 'B', 'C'].map((input, i) => ({
+            _id: `I${i + 1}`,
+            list_id: 'L1',
+            input,
+            status: 'new',
+            session_id: '',
+            created_at: String(i)
+        })),
+        docket_findings: []
+    });
+    const client = fake_client();
+    const results = await Promise.all([
+        start_next_batch(MANAGED, { client, db, env, sleep: no_wait }),
+        start_next_batch(MANAGED, {
+            client,
+            db,
+            env,
+            sleep: () => new Promise(r => setTimeout(r, 5))
+        })
+    ]);
+    assert.equal(results[0].started + results[1].started, 3);
+    const items = client.created.map(p => p.metadata?.item_id).sort();
+    assert.deepEqual(items, ['I1', 'I2', 'I3']);
+    assert.ok(db.tables.docket_items.every(row => row.status === 'researching'));
+    assert.deepEqual(claims(db), []);
 });
 
 test('an item that is no longer new is not started', async () => {
