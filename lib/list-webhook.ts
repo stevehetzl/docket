@@ -12,6 +12,7 @@ import {
     type WebhookRequest
 } from './data.ts';
 import { db, InvokeDBError, type InvokeDB } from './invokedb.ts';
+import { start_next_batch } from './research.ts';
 import {
     hourly_room,
     IDEMPOTENCY_MS,
@@ -26,9 +27,10 @@ import {
 } from './webhook.ts';
 
 // A POST to a list's webhook URL (app/api/lists/[id]/items): checks the token, the body and the
-// hourly limit, keeps Idempotency-Key promises and adds the items. The items are plain data: they
-// go into the items table like typed ones, never anywhere near an instruction. The database and
-// the clock are injectable so tests make no live calls.
+// hourly limit, keeps Idempotency-Key promises, adds the items and starts their research. The
+// items are plain data: they go into the items table like typed ones, never anywhere near an
+// instruction. The database, the clock and the research start are injectable so tests make no
+// live calls.
 
 export type WebhookResponse = {
     status: number;
@@ -41,7 +43,65 @@ export type WebhookDeps = {
     now?: () => number;
     /** A random value telling concurrent requests with the same Idempotency-Key apart. */
     new_claim?: () => string;
+    /**
+     * Starts research on the list's next batch of new items; defaults to start_next_batch, which
+     * checks the monthly cap before it makes a session.
+     */
+    start?: (list: List) => Promise<BatchStart>;
 };
+
+/** What starting a list's next batch did (start_next_batch's answer). */
+export type BatchStart = { started: number; waiting: number; capped: boolean; not_allowed?: boolean };
+
+const NOT_STARTED = 'The research could not be started. Press Research on the list page to try again.';
+
+/**
+ * Starts the list's next batch of new items once `added` of them were saved, and says how many
+ * started, how many wait, and what happened in a sentence. Never throws: the items are saved
+ * whatever happens here, so a start that fails is said in the answer, not made an error.
+ */
+async function start_research(
+    list: List,
+    added: number,
+    start: (list: List) => Promise<BatchStart>
+): Promise<{ started: number; waiting: number; research: string; research_failed?: true }> {
+    // A `local` list's items wait for its owner's runner: nothing here starts them
+    if (list.runner === 'local') {
+        return { started: 0, waiting: added, research: 'They wait for your runner to research them.' };
+    }
+    try {
+        const { started, waiting, capped, not_allowed } = await start(list);
+        if (not_allowed) {
+            return {
+                started: 0,
+                waiting,
+                research:
+                    "This list can't be researched with the app's key, so its items wait. Switch it " +
+                    'to your own runner to research them.'
+            };
+        }
+        const parts = [];
+        if (started > 0) parts.push(`Started researching ${started} item${started === 1 ? '' : 's'}.`);
+        if (capped) {
+            parts.push(
+                "This month's research budget is used up, so the rest wait. They can start next " +
+                    'month, or once running research finishes under budget.'
+            );
+        } else if (waiting > 0) {
+            parts.push(
+                started > 0
+                    ? `${waiting} more ${waiting === 1 ? 'is' : 'are'} waiting: press Research on ` +
+                          'the list page to start the next ones.'
+                    : NOT_STARTED
+            );
+        }
+        return { started, waiting, research: parts.join(' ') };
+    } catch (e) {
+        log_failure(`start research on list ${list.id}`, e);
+        // Nothing started: the items just added are all still `new`
+        return { started: 0, waiting: added, research: NOT_STARTED, research_failed: true };
+    }
+}
 
 /** The same answer for a wrong token, a missing one and a list that doesn't exist. */
 const UNAUTHORIZED: WebhookResponse = {
@@ -99,6 +159,7 @@ export async function handle_list_webhook(
     const now = deps.now ?? Date.now;
     const new_claim = deps.new_claim ?? (() => randomBytes(16).toString('base64url'));
     const client = deps.db ?? db();
+    const start = deps.start ?? ((l: List) => start_next_batch(l, { db: client }));
 
     // 1. The token, before anything is read: a malformed one never reaches the database
     const token = token_from(request.headers, new URL(request.url));
@@ -174,11 +235,16 @@ export async function handle_list_webhook(
         try {
             await add_items(list, inputs, client);
             const n = inputs.length;
+            // 7. Start their research. The items are saved, so a start that fails is still 201,
+            // and the key keeps this answer: a retry with it adds none of the items again
+            const research = await start_research(list, n, start);
+            const added = `Added ${n} item${n === 1 ? '' : 's'} to "${list.name}".`;
             result = {
                 status: 201,
                 body: {
                     added: n,
-                    message: `Added ${n} item${n === 1 ? '' : 's'} to "${list.name}".`
+                    ...research,
+                    message: research.research ? `${added} ${research.research}` : added
                 }
             };
         } catch (e) {
