@@ -1,5 +1,7 @@
 # Made by agent-pipeline's bin/new-project.mjs; settings are the `with:` inputs.
 name: Revise
+# agent-console reads the PR or branch from this exact format
+run-name: "${{ inputs.pr && format('Revise PR #{0}', inputs.pr) || format('Revise branch {0}', github.event.workflow_run.head_branch) }}"
 
 on:
   workflow_run:

@@ -1,5 +1,7 @@
 # Made by agent-pipeline's bin/new-project.mjs; settings are the `with:` inputs.
 name: Repair
+# agent-console reads the PR or branch from this exact format
+run-name: "${{ github.event.workflow_run.head_branch && format('Repair branch {0}', github.event.workflow_run.head_branch) || format('Repair run {0}', inputs.run_id) }}"
 
 on:
   workflow_run:

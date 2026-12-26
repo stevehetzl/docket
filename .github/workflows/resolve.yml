@@ -1,5 +1,7 @@
 # Made by agent-pipeline's bin/new-project.mjs; settings are the `with:` inputs.
 name: Resolve conflicts
+# agent-console reads the PR or branch from this exact format
+run-name: "${{ inputs.pr && format('Resolve PR #{0}', inputs.pr) || 'Resolve conflicts' }}"
 
 on:
   workflow_run:
