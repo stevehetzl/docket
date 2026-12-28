@@ -37,7 +37,7 @@ _The screenshots show sample data._
 
 - **Next.js 16 on Vercel.** Lists, items and findings live in
   [InvokeDB](https://invokedb.com) through its API.
-- **Research runs on Claude Managed Agents** (`claude-opus-5-5`): one session per item, with
+- **Research runs on Claude Managed Agents** (`claude-sonnet-5-6`): one session per item, with
   only web search and web fetch, and a dollar budget per item plus a monthly cap. The app starts
   a session and returns; Anthropic's webhook says when it's done, and the app (not the agent)
   saves the structured result.
