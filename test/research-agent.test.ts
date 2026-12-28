@@ -8,8 +8,8 @@ import {
     researchEnvironmentDefinition
 } from '../lib/research-agent.ts';
 
-test('the agent runs on claude-opus-5-5', () => {
-    assert.equal(researchAgentDefinition().model, 'claude-opus-5-5');
+test('the agent runs on claude-sonnet-5-6', () => {
+    assert.equal(researchAgentDefinition().model, 'claude-sonnet-5-6');
 });
 
 test('the agent has only web search and web fetch', () => {

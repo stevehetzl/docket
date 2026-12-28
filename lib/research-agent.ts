@@ -5,7 +5,7 @@
 import type { AgentCreateParams, EnvironmentCreateParams } from '@anthropic-ai/sdk/resources/beta';
 import { DISCOVERY_RESULT_SCHEMA, RESEARCH_RESULT_SCHEMA } from './findings.ts';
 
-export const RESEARCH_AGENT_MODEL = 'claude-opus-5-5';
+export const RESEARCH_AGENT_MODEL = 'claude-sonnet-5-6';
 export const RESEARCH_AGENT_NAME = 'Docket researcher';
 export const RESEARCH_ENVIRONMENT_NAME = 'Docket research';
 

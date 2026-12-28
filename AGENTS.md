@@ -22,7 +22,7 @@ the architecture are in [docs/PLAN.md](docs/PLAN.md): read it before starting an
 
 Stack: **Next.js 16** (App Router, TypeScript, React 19) on **Vercel**; research by **Claude
 Managed Agents** (`@anthropic-ai/sdk`, `client.beta.agents` / `sessions`, model
-`claude-opus-5-5`), one session per item, finished sessions reported by Anthropic's webhook;
+`claude-sonnet-5-6`), one session per item, finished sessions reported by Anthropic's webhook;
 data in **InvokeDB** (`/api/v1`, server-side key).
 
 Layout:

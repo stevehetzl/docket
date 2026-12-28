@@ -54,7 +54,7 @@ evals in agent-console that check findings against their sources.
   tools, so research that takes minutes never runs inside a Vercel function: the app starts a
   session and returns, and Anthropic's webhook (`session.status_idled`, verified with
   `client.beta.webhooks.unwrap()`) says when it's done. The session's `budget` is the hard cap per
-  item. Model: `claude-opus-5-5`.
+  item. Model: `claude-sonnet-5-6`.
 - **InvokeDB** is the database: the app's own account holds the tables (`lists`, `items`,
   `findings`, `runs`, `users`), through its `/api/v1` with a server-side key. A user's own
   InvokeDB can also be a source and destination (item 8). Gaps in InvokeDB become issues in
