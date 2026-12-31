@@ -7,6 +7,9 @@ on:
     types: [labeled, unlabeled, closed]
   pull_request:
     types: [closed, labeled]
+  workflow_run: # one that ended without a fix leaves its PR stuck, and the queue moves on
+    workflows: [Repair, Revise]
+    types: [completed]
   workflow_dispatch:
   schedule:
     - cron: '*/30 * * * *' # a safety net; the queue really moves on events
@@ -17,8 +20,10 @@ permissions:
   pull-requests: write
   actions: write
 
+# Repair and Revise are often skipped (CI passed). The queue does nothing then, so that run gets a group of its
+# own: in the shared one it would cancel a queue run that's waiting its turn
 concurrency:
-  group: agent-queue
+  group: ${{ github.event.workflow_run.conclusion == 'skipped' && format('agent-queue-skipped-{0}', github.run_id) || 'agent-queue' }}
   cancel-in-progress: false
 
 jobs:
